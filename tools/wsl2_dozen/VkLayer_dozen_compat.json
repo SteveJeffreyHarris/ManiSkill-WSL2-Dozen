@@ -3,7 +3,7 @@
   "layer": {
     "name": "VK_LAYER_DOZEN_compat",
     "type": "GLOBAL",
-    "library_path": "/home/hang/.local/share/maniskill-dozens/libdozen_compat.so",
+    "library_path": "libdozen_compat.so",
     "api_version": "1.2.0",
     "implementation_version": "1",
     "description": "Dozen compatibility layer for SAPIEN"
