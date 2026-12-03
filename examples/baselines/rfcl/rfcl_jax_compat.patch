@@ -1,0 +1,51 @@
+diff --git a/rfcl/agents/base.py b/rfcl/agents/base.py
+index fd9c701..9ac346a 100644
+--- a/rfcl/agents/base.py
++++ b/rfcl/agents/base.py
+@@ -158,7 +158,7 @@ class BasePolicy:
+             del eval_buffer["final_info"]
+         if isinstance(eval_buffer, dict):
+             eval_buffer = DefaultTimeStep(**eval_buffer)
+-        eval_buffer: DefaultTimeStep = jax.tree_map(lambda x: np.array(x), eval_buffer)
++        eval_buffer: DefaultTimeStep = jax.tree_util.tree_map(lambda x: np.array(x), eval_buffer)
+         eval_episode_ends = eval_buffer.truncated | eval_buffer.terminated
+         eval_ep_rets = eval_buffer.ep_ret[eval_episode_ends].flatten()
+         eval_ep_lens = eval_buffer.ep_len[eval_episode_ends].flatten()
+diff --git a/rfcl/agents/sac/loss.py b/rfcl/agents/sac/loss.py
+index cbb32e7..6b8ae0f 100644
+--- a/rfcl/agents/sac/loss.py
++++ b/rfcl/agents/sac/loss.py
+@@ -112,6 +112,6 @@ def update_target(critic: Model, target_critic: Model, tau: float) -> Model:
+     """
+     update target_critic with polyak averaging
+     """
+-    new_target_params = jax.tree_map(lambda p, tp: p * tau + tp * (1 - tau), critic.params, target_critic.params)
++    new_target_params = jax.tree_util.tree_map(lambda p, tp: p * tau + tp * (1 - tau), critic.params, target_critic.params)
+ 
+     return target_critic.replace(params=new_target_params)
+diff --git a/rfcl/agents/sac/sac.py b/rfcl/agents/sac/sac.py
+index c760a90..7ff4c9b 100644
+--- a/rfcl/agents/sac/sac.py
++++ b/rfcl/agents/sac/sac.py
+@@ -279,7 +279,7 @@ class SAC(BasePolicy):
+                 final_infos = None  # TODO handle final infos in jax envs
+ 
+             # move data to numpy
+-            data: DefaultTimeStep = jax.tree_map(lambda x: np.array(x)[:, 0], data)
++            data: DefaultTimeStep = jax.tree_util.tree_map(lambda x: np.array(x)[:, 0], data)
+             terminations = data.terminated
+             truncations = data.truncated
+             dones = terminations | truncations
+diff --git a/rfcl/data/dataset.py b/rfcl/data/dataset.py
+index f8c1c51..9719a24 100644
+--- a/rfcl/data/dataset.py
++++ b/rfcl/data/dataset.py
+@@ -145,7 +145,7 @@ class ReplayDataset:
+             actions = np.array(demo["actions"])
+ 
+             if reward_mode == "sparse":
+-                rewards = np.array(demo["success"]).astype(np.float_)
++                rewards = np.array(demo["success"]).astype(np.float64)
+             elif reward_mode == "negative_sparse":
+                 rewards = rewards - 1
+             else:
