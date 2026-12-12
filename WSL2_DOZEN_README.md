@@ -70,7 +70,9 @@ vulkaninfo --summary
 
 ## 4. 编译 Dozen 兼容层
 
-仓库不提交编译产物 `libdozen_compat.so`，需要在目标主机上编译：
+仓库不提交编译产物 `libdozen_compat.so`，需要在目标主机上编译。
+
+如果已经安装 `libvulkan-dev`：
 
 ```bash
 cd tools/wsl2_dozen
@@ -83,19 +85,36 @@ g++ -shared -fPIC -O2 -std=c++17 \
 cd ../..
 ```
 
+也可以直接使用 SAPIEN 自带的 Vulkan 头文件。这种方式不需要 `libvulkan-dev`，也不需要链接 `-lvulkan`：
+
+```bash
+cd tools/wsl2_dozen
+
+SAPIEN_INCLUDE=$(python -c "import sapien, os; print(os.path.join(os.path.dirname(sapien.__file__), 'include'))")
+
+g++ -shared -fPIC -O2 -std=c++17 \
+  -I"$SAPIEN_INCLUDE" \
+  dozen_compat.cpp \
+  -o libdozen_compat.so
+
+cd ../..
+```
+
 编译后确认：
 
 ```bash
 ls -lh tools/wsl2_dozen/libdozen_compat.so
 ```
 
-Layer 配置文件使用相对路径：
+仓库内的 Layer JSON 是模板：
 
 ```json
 "library_path": "libdozen_compat.so"
 ```
 
-启动器会自动把 `VK_LAYER_PATH` 设置为 `tools/wsl2_dozen/`，不需要修改成任何用户的绝对路径。
+Vulkan Loader 不会把相对路径解析到 JSON 所在目录，因此启动器 `run_maniskill_dozen.py` 会在运行时生成一个临时 manifest，把 `library_path` 写成了 `libdozen_compat.so` 的绝对路径，并临时设置 `VK_LAYER_PATH`。
+
+因此不需要手动修改任何用户路径，也不需要设置 `LD_LIBRARY_PATH`。
 
 ## 5. 创建 Python 环境并安装 ManiSkill
 
