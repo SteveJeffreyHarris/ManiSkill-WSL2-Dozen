@@ -268,6 +268,7 @@ class Args:
     robot_uid: str = "panda_wristcam"
     goal_bank_dir: str = "data/pickcube_goal_bank_512_wristcam"
     sensor_size: int = 256
+    sim_backend: str = "physx_cpu"
     total_timesteps: int = 10000
     learning_rate: float = 3e-4
     num_envs: int = 1
@@ -301,7 +302,7 @@ def make_env(args: Args):
         obs_mode="pointcloud",
         reward_mode="normalized_dense",
         control_mode="pd_joint_delta_pos",
-        sim_backend="physx_cpu",
+        sim_backend=args.sim_backend,
         sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
     )
     env = GoalConditionedPointCloudWrapper(env)
