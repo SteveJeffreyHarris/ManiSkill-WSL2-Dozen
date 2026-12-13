@@ -108,8 +108,8 @@ class GoalConditionedPointCloudWrapper(gym.ObservationWrapper):
 
     def observation(self, observation: dict):
         pointcloud = observation["pointcloud"]
-        xyzw = pointcloud["xyzw"]
-        segmentation = pointcloud["segmentation"][..., 0]
+        xyzw = pointcloud["xyzw"].to(self.base_env.device)
+        segmentation = pointcloud["segmentation"][..., 0].to(self.base_env.device)
         valid = xyzw[..., 3] > 0
 
         base_pose = self.base_env.agent.robot.pose.raw_pose

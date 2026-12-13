@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import gymnasium as gym
 import torch
 
@@ -84,7 +86,8 @@ def test_reward_wrapper_integration():
     env = GoalConditionedPointCloudWrapper(env)
     env = GoalConditionedRelationRewardWrapper(
         env,
-        goal_bank_dir="/mnt/e/ManiSkill/data/pickcube_goal_bank_512_wristcam",
+        goal_bank_dir=Path(__file__).resolve().parents[1]
+        / "data/pickcube_goal_bank_512_wristcam",
         phase_configs=PHASE_CONFIGS,
         threshold=0.8,
         consecutive_steps=3,
