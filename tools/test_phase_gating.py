@@ -17,31 +17,31 @@ PHASE_CONFIGS = [
         "name": "approach",
         "goal_frame": 30,
         "relation_weight": 1.0,
-        "threshold": 0.70,
+        "threshold": 0.95,
     },
     {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.80,
+        "threshold": 0.95,
     },
     {
         "name": "lift",
         "goal_frame": 50,
         "relation_weight": 1.0,
-        "threshold": 0.85,
+        "threshold": 0.95,
     },
     {
         "name": "transfer",
         "goal_frame": 60,
         "relation_weight": 1.0,
-        "threshold": 0.90,
+        "threshold": 0.95,
     },
     {
         "name": "place",
         "goal_frame": 74,
         "relation_weight": 1.0,
-        "threshold": 0.98,
+        "threshold": 0.95,
     },
 ]
 
@@ -55,7 +55,7 @@ def test_threshold_phase_gate():
         consecutive_steps=3,
     )
 
-    gate.update(torch.tensor([0.90, 0.60]))
+    gate.update(torch.tensor([0.99, 0.60]))
     assert gate.phase_index.tolist() == [0, 0]
     assert gate.consecutive_count.tolist() == [1, 0]
 

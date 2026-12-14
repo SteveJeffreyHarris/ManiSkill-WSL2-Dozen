@@ -21,7 +21,7 @@ def main():
     )
     assert ready.tolist() == [True, True]
     assert torch.allclose(improvement, torch.zeros(2))
-    assert torch.allclose(penalty, torch.full((2,), -0.001))
+    assert torch.allclose(penalty, torch.full((2,), -0.002))
 
     tracker.reset()
     tracker.update(torch.zeros(2), torch.zeros(2, dtype=torch.long))
@@ -40,7 +40,7 @@ def main():
         torch.zeros(2), torch.zeros(2, dtype=torch.long)
     )
     assert torch.allclose(improvement, torch.full((2,), -0.2))
-    assert torch.allclose(penalty, torch.full((2,), -0.021))
+    assert torch.allclose(penalty, torch.full((2,), -0.022))
 
     tracker.reset()
     tracker.update(torch.zeros(2), torch.zeros(2, dtype=torch.long))

@@ -90,7 +90,7 @@ def main() -> None:
             save_video=True,
             info_on_video=False,
             save_on_reset=False,
-            max_steps_per_video=args.max_steps,
+            max_steps_per_video=None,
             video_fps=args.video_fps,
             avoid_overwriting_video=True,
             source_type="rl",

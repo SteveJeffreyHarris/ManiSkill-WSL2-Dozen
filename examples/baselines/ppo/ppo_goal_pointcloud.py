@@ -20,6 +20,7 @@ from torch.distributions.normal import Normal
 import mani_skill.envs
 from mani_skill.utils.wrappers.flatten import FlattenActionSpaceWrapper
 from mani_skill.utils.wrappers.goal_pointcloud import GoalConditionedPointCloudWrapper
+from mani_skill.utils.wrappers.record import RecordEpisode
 from mani_skill.utils.rewards import (
     GoalConditionedRelationRewardWrapper,
     ValueStagnationTracker,
@@ -32,31 +33,31 @@ PHASE_CONFIGS = [
         "name": "approach",
         "goal_frame": 30,
         "relation_weight": 1.0,
-        "threshold": 0.70,
+        "threshold": 0.95,
     },
     {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.80,
+        "threshold": 0.95,
     },
     {
         "name": "lift",
         "goal_frame": 50,
         "relation_weight": 1.0,
-        "threshold": 0.85,
+        "threshold": 0.95,
     },
     {
         "name": "transfer",
         "goal_frame": 60,
         "relation_weight": 1.0,
-        "threshold": 0.90,
+        "threshold": 0.95,
     },
     {
         "name": "place",
         "goal_frame": 74,
         "relation_weight": 1.0,
-        "threshold": 0.98,
+        "threshold": 0.95,
     },
 ]
 
@@ -307,7 +308,7 @@ class Args:
     target_kl: float = 0.1
     reward_scale: float = 1.0
     relation_reward_scale: float = 1.0
-    value_stagnation_weight: float = 0.05
+    value_stagnation_weight: float = 0.2
     value_stagnation_window: int = 5
     value_stagnation_epsilon: float = 1e-3
     value_stagnation_warmup_steps: int = 1000
@@ -315,6 +316,10 @@ class Args:
     save_model: bool = True
     checkpoint: Optional[str] = None
     log_interval: int = 1
+    checkpoint_interval: int = 0
+    eval_interval: int = 0
+    eval_max_steps: int = 50
+    eval_video_fps: int = 30
 
     batch_size: int = 0
     minibatch_size: int = 0
@@ -358,6 +363,107 @@ def move_to_device(data, device):
     if isinstance(data, torch.Tensor):
         return data.to(device)
     return data
+
+
+def run_evaluation(
+    agent: Agent,
+    args: Args,
+    device: torch.device,
+    iteration: int,
+    global_step: int,
+    run_dir: Path,
+) -> None:
+    env = gym.make(
+        args.env_id,
+        num_envs=1,
+        robot_uids=args.robot_uid,
+        obs_mode="pointcloud",
+        reward_mode="none",
+        control_mode="pd_joint_delta_pos",
+        sim_backend=args.sim_backend,
+        sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
+        render_mode="rgb_array",
+    )
+    env = GoalConditionedPointCloudWrapper(env)
+    if isinstance(env.action_space, gym.spaces.Dict):
+        env = FlattenActionSpaceWrapper(env)
+    reward_env = GoalConditionedRelationRewardWrapper(
+        env,
+        goal_bank_dir=args.goal_bank_dir,
+        phase_configs=PHASE_CONFIGS,
+        relation_reward_scale=args.relation_reward_scale,
+        threshold=0.8,
+        consecutive_steps=3,
+    )
+    video_dir = run_dir / "eval_videos"
+    record_env = RecordEpisode(
+        reward_env,
+        output_dir=str(video_dir),
+        save_trajectory=False,
+        save_video=True,
+        info_on_video=False,
+        save_on_reset=False,
+        max_steps_per_video=None,
+        video_fps=args.eval_video_fps,
+        avoid_overwriting_video=True,
+        source_type="rl",
+        source_desc="periodic goal-conditioned point cloud PPO evaluation",
+    )
+
+    observation, _ = record_env.reset(seed=args.seed + 10000)
+    goal = reward_env.get_current_goal()
+    total_reward = 0.0
+    success = False
+    final_phase = PHASE_CONFIGS[0]["name"]
+    steps = 0
+    agent.eval()
+
+    for step in range(args.eval_max_steps):
+        observation_device = move_to_device(observation, device)
+        goal_device = move_to_device(goal, device)
+        with torch.no_grad():
+            action = agent.get_action(
+                observation_device,
+                goal_device,
+                deterministic=True,
+            )
+        action = action.cpu()
+        if isinstance(record_env.action_space, gym.spaces.Box):
+            action = torch.from_numpy(
+                np.clip(
+                    action.numpy(),
+                    record_env.action_space.low,
+                    record_env.action_space.high,
+                )
+            )
+
+        observation, reward, terminated, truncated, info = record_env.step(action)
+        goal = reward_env.get_current_goal()
+        total_reward += float(reward.mean().item())
+        steps = step + 1
+
+        success_tensor = info.get("success")
+        if success_tensor is not None:
+            success = success or bool(success_tensor.any().item())
+        phase_names = info.get("phase_name")
+        if phase_names:
+            final_phase = str(phase_names[0])
+
+        if bool((terminated | truncated).any().item()):
+            break
+
+    video_name = f"iteration_{iteration:06d}_step_{global_step}"
+    record_env.flush_video(name=video_name)
+    record_env.close()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+
+    print(
+        f"eval iteration={iteration} step={global_step} "
+        f"steps={steps} reward={total_reward:.4f} "
+        f"success={success} final_phase={final_phase} "
+        f"video={video_dir / (video_name + '.mp4')}"
+    )
 
 
 def main(args: Args):
@@ -485,6 +591,9 @@ def main(args: Args):
             ) * args.reward_scale
 
             metrics["reward"] += reward.mean().item()
+            metrics["total_reward"] += (
+                reward.mean().item() + stagnation_penalty.mean().item()
+            )
             metrics["value_stagnation_penalty"] += stagnation_penalty.mean().item()
             metrics["value_improvement"] += value_improvement.mean().item()
             metrics["value_stagnation_ready"] += stagnation_ready.float().mean().item()
@@ -611,6 +720,23 @@ def main(args: Args):
                     parameter, alpha=1.0 - args.target_update_tau
                 )
 
+        if args.checkpoint_interval > 0 and iteration % args.checkpoint_interval == 0:
+            checkpoint_dir = run_dir / "checkpoints"
+            checkpoint_dir.mkdir(parents=True, exist_ok=True)
+            checkpoint_path = checkpoint_dir / f"ckpt_iter_{iteration:06d}.pt"
+            torch.save(agent.state_dict(), checkpoint_path)
+            print(f"checkpoint saved to {checkpoint_path}")
+
+        if args.eval_interval > 0 and iteration % args.eval_interval == 0:
+            run_evaluation(
+                agent,
+                args,
+                device,
+                iteration,
+                global_step,
+                run_dir,
+            )
+
         if iteration % args.log_interval == 0:
             denominator = max(1, iteration * args.num_steps)
             phase_metrics = " ".join(
@@ -625,6 +751,7 @@ def main(args: Args):
             print(
                 f"iteration={iteration} step={global_step} "
                 f"reward={metrics['reward'] / denominator:.4f} "
+                f"total_reward={metrics['total_reward'] / denominator:.4f} "
                 f"task={metrics['task_reward'] / denominator:.4f} "
                 f"relation={metrics['relation_reward'] / denominator:.4f} "
                 f"value_penalty={metrics['value_stagnation_penalty'] / denominator:.4f} "

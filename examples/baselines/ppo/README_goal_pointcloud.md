@@ -243,31 +243,31 @@ PHASE_CONFIGS = [
         "name": "approach",
         "goal_frame": 30,
         "relation_weight": 1.0,
-        "threshold": 0.70,
+        "threshold": 0.95,
     },
     {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.80,
+        "threshold": 0.95,
     },
     {
         "name": "lift",
         "goal_frame": 50,
         "relation_weight": 1.0,
-        "threshold": 0.85,
+        "threshold": 0.95,
     },
     {
         "name": "transfer",
         "goal_frame": 60,
         "relation_weight": 1.0,
-        "threshold": 0.90,
+        "threshold": 0.95,
     },
     {
         "name": "place",
         "goal_frame": 74,
         "relation_weight": 1.0,
-        "threshold": 0.98,
+        "threshold": 0.95,
     },
 ]
 ```
@@ -356,7 +356,30 @@ python examples/baselines/ppo/ppo_goal_pointcloud.py \
 
 `num-envs` 需要根据显存调整。点云渲染和点云编码都会占用较多显存，建议从 `8` 或 `16` 开始。
 
-### 8.3 Smoke Test
+### 8.3 周期性评估视频与 checkpoint
+
+设置 `--eval-interval` 后，每 N 个 iteration 会自动跑一次确定性评估并保存 MP4；设置 `--checkpoint-interval` 后，每 N 个 iteration 保存一次模型：
+
+```bash
+--eval-interval 25
+--eval-max-steps 50
+--eval-video-fps 30
+--checkpoint-interval 25
+```
+
+视频保存到：
+
+```text
+runs/<exp-name>/eval_videos/iteration_XXXXXX_step_XXXXXX.mp4
+```
+
+周期模型保存到：
+
+```text
+runs/<exp-name>/checkpoints/ckpt_iter_XXXXXX.pt
+```
+
+### 8.4 Smoke Test
 
 先跑 32 步，确认数据、奖励和反向传播正常：
 
@@ -395,12 +418,20 @@ python tools/wsl2_dozen/run_maniskill_dozen.py \
 
 ```text
 runs/<exp-name>/final_ckpt.pt
+runs/<exp-name>/checkpoints/ckpt_iter_XXXXXX.pt
+```
+
+周期性评估视频：
+
+```text
+runs/<exp-name>/eval_videos/iteration_XXXXXX_step_XXXXXX.mp4
 ```
 
 日志中主要关注：
 
 ```text
 reward
+total_reward
 task
 relation
 value_penalty
@@ -422,25 +453,26 @@ fps
 示例：
 
 ```text
-iteration=1 step=16 reward=0.2102 task=0.0000 relation=0.2102 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
-iteration=2 step=32 reward=0.2123 task=0.0000 relation=0.2123 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
+iteration=1 step=16 reward=0.2102 total_reward=0.2102 task=0.0000 relation=0.2102 value_penalty=0.0000 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
+iteration=2 step=32 reward=0.2123 total_reward=0.2123 task=0.0000 relation=0.2123 value_penalty=0.0000 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
 ```
 
 ---
 
 ## 10. 价值停滞惩罚
 
-脚本使用 EMA target critic 估计 \(V_{\bar\theta}(s,g)\)，并对最近 \(K\) 步价值没有提升的状态施加惩罚：
+脚本使用 EMA target critic 估计 \(V_{\bar\theta}(s,g)\)，并对最近 \(K\) 步内每一步的价值停滞量累加惩罚：
 
 \[
 p_t^{(K)}
 =
 -\lambda
+\sum_{i=t-K+1}^{t}
 \max
 \left(
 0,
 \epsilon-
-[V_{\bar\theta}(s_t,g)-V_{\bar\theta}(s_{t-K},g)]
+[V_{\bar\theta}(s_i,g)-V_{\bar\theta}(s_{i-1},g)]
 \right)
 \]
 
@@ -456,10 +488,10 @@ p_t^{(K)}
 相关参数：
 
 ```text
---value-stagnation-weight 0.05
+--value-stagnation-weight 0.2
 --value-stagnation-window 5
---value-stagnation-epsilon 0.001
---value-stagnation-warmup-steps 1000
+--value-stagnation-epsilon 0.05
+--value-stagnation-warmup-steps 10000
 --target-update-tau 0.005
 ```
 
@@ -486,6 +518,10 @@ p_t^{(K)}
 | `--value-stagnation-epsilon` | 最小价值改善阈值 |
 | `--value-stagnation-warmup-steps` | 惩罚启用前的训练步数 |
 | `--target-update-tau` | Target critic EMA 更新系数 |
+| `--checkpoint-interval` | 每 N 个 iteration 保存一次 checkpoint，`0` 表示关闭 |
+| `--eval-interval` | 每 N 个 iteration 录制一次评估视频，`0` 表示关闭 |
+| `--eval-max-steps` | 单次评估视频最大步数 |
+| `--eval-video-fps` | 评估视频帧率 |
 | `--learning-rate` | 学习率 |
 | `--total-timesteps` | 总训练步数 |
 

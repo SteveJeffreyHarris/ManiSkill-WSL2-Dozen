@@ -9,7 +9,7 @@ class ValueStagnationTracker:
         num_envs: int,
         window_size: int = 5,
         epsilon: float = 1e-3,
-        penalty_weight: float = 0.05,
+        penalty_weight: float = 0.2,
         device: torch.device | str = "cpu",
     ) -> None:
         if window_size < 1:
@@ -70,6 +70,8 @@ class ValueStagnationTracker:
         same_phase = (self.phases == phases.unsqueeze(1)).all(dim=1)
         ready = (self.count >= self.window_size + 1) & same_phase
         improvement = self.values[:, -1] - self.values[:, 0]
-        penalty = -self.penalty_weight * torch.relu(self.epsilon - improvement)
+        step_improvements = self.values[:, 1:] - self.values[:, :-1]
+        stagnation = torch.relu(self.epsilon - step_improvements).sum(dim=1)
+        penalty = -self.penalty_weight * stagnation
         penalty = torch.where(ready, penalty, torch.zeros_like(penalty))
         return penalty, improvement, ready
