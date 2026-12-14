@@ -5,7 +5,6 @@ from pathlib import Path
 import gymnasium as gym
 import torch
 
-import mani_skill.envs
 from mani_skill.utils.rewards import (
     GoalConditionedRelationRewardWrapper,
     ThresholdPhaseGate,
@@ -15,10 +14,28 @@ from mani_skill.utils.wrappers.goal_pointcloud import GoalConditionedPointCloudW
 
 PHASE_CONFIGS = [
     {
+        "name": "approach",
+        "goal_frame": 30,
+        "relation_weight": 1.0,
+        "threshold": 0.70,
+    },
+    {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.8,
+        "threshold": 0.80,
+    },
+    {
+        "name": "lift",
+        "goal_frame": 50,
+        "relation_weight": 1.0,
+        "threshold": 0.85,
+    },
+    {
+        "name": "transfer",
+        "goal_frame": 60,
+        "relation_weight": 1.0,
+        "threshold": 0.90,
     },
     {
         "name": "place",
@@ -38,36 +55,26 @@ def test_threshold_phase_gate():
         consecutive_steps=3,
     )
 
-    gate.update(torch.tensor([0.70, 0.70]))
-    assert gate.phase_index.tolist() == [0, 0]
-
-    gate.update(torch.tensor([0.90, 0.70]))
+    gate.update(torch.tensor([0.90, 0.60]))
     assert gate.phase_index.tolist() == [0, 0]
     assert gate.consecutive_count.tolist() == [1, 0]
 
-    gate.update(torch.tensor([0.70, 0.70]))
+    gate.update(torch.tensor([0.60, 0.60]))
     assert gate.consecutive_count.tolist() == [0, 0]
 
-    gate.update(torch.tensor([0.90, 0.70]))
-    gate.update(torch.tensor([0.90, 0.70]))
-    gate.update(torch.tensor([0.90, 0.70]))
-    assert gate.phase_index.tolist() == [1, 0]
-    assert gate.consecutive_count.tolist() == [0, 0]
+    for target_phase in range(1, len(PHASE_CONFIGS)):
+        for _ in range(3):
+            gate.update(torch.tensor([0.99, 0.60]))
+        assert gate.phase_index.tolist() == [target_phase, 0]
+        assert gate.consecutive_count.tolist() == [0, 0]
 
-    gate.update(torch.tensor([0.99, 0.99]))
-    gate.update(torch.tensor([0.99, 0.99]))
-    gate.update(torch.tensor([0.99, 0.99]))
-    assert gate.phase_index.tolist() == [1, 1]
+    for _ in range(3):
+        gate.update(torch.tensor([0.99, 0.60]))
     assert gate.done.tolist() == [True, False]
 
-    gate.update(torch.tensor([0.99, 0.99]))
-    gate.update(torch.tensor([0.99, 0.99]))
-    gate.update(torch.tensor([0.99, 0.99]))
-    assert gate.done.tolist() == [True, True]
-
     gate.reset(torch.tensor([0]))
-    assert gate.phase_index.tolist() == [0, 1]
-    assert gate.done.tolist() == [False, True]
+    assert gate.phase_index.tolist() == [0, 0]
+    assert gate.done.tolist() == [False, False]
 
     gate.reset()
     assert gate.phase_index.tolist() == [0, 0]
@@ -80,7 +87,7 @@ def test_reward_wrapper_integration():
         "PickCube-v1",
         robot_uids="panda_wristcam",
         obs_mode="pointcloud",
-        reward_mode="normalized_dense",
+        reward_mode="none",
         sensor_configs={"width": 256, "height": 256},
     )
     env = GoalConditionedPointCloudWrapper(env)
@@ -96,10 +103,10 @@ def test_reward_wrapper_integration():
     observation, info = env.reset(seed=0)
     assert observation["P_obj"].shape == (1, 512, 3)
     assert info["phase_index"].tolist() == [0]
-    assert info["phase_name"] == ["grasp"]
+    assert info["phase_name"] == [PHASE_CONFIGS[0]["name"]]
 
     for step in range(3):
-        observation, reward, terminated, truncated, info = env.step(
+        observation, reward, _, _, info = env.step(
             env.action_space.sample() * 0
         )
         assert reward.shape == (1,)

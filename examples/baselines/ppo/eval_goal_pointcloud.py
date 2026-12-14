@@ -8,7 +8,6 @@ import gymnasium as gym
 import numpy as np
 import torch
 
-import mani_skill.envs  # noqa: F401
 from mani_skill.utils.rewards import GoalConditionedRelationRewardWrapper
 from mani_skill.utils.wrappers.flatten import FlattenActionSpaceWrapper
 from mani_skill.utils.wrappers.goal_pointcloud import GoalConditionedPointCloudWrapper
@@ -64,7 +63,7 @@ def main() -> None:
             num_envs=1,
             robot_uids=args.robot_uid,
             obs_mode="pointcloud",
-            reward_mode="normalized_dense",
+            reward_mode="none",
             control_mode="pd_joint_delta_pos",
             sim_backend=args.sim_backend,
             sensor_configs={"width": args.sensor_size, "height": args.sensor_size},

@@ -25,10 +25,28 @@ from mani_skill.vector.wrappers.gymnasium import ManiSkillVectorEnv
 
 PHASE_CONFIGS = [
     {
+        "name": "approach",
+        "goal_frame": 30,
+        "relation_weight": 1.0,
+        "threshold": 0.70,
+    },
+    {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.8,
+        "threshold": 0.80,
+    },
+    {
+        "name": "lift",
+        "goal_frame": 50,
+        "relation_weight": 1.0,
+        "threshold": 0.85,
+    },
+    {
+        "name": "transfer",
+        "goal_frame": 60,
+        "relation_weight": 1.0,
+        "threshold": 0.90,
     },
     {
         "name": "place",
@@ -300,7 +318,7 @@ def make_env(args: Args):
         num_envs=args.num_envs,
         robot_uids=args.robot_uid,
         obs_mode="pointcloud",
-        reward_mode="normalized_dense",
+        reward_mode="none",
         control_mode="pd_joint_delta_pos",
         sim_backend=args.sim_backend,
         sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
@@ -415,12 +433,10 @@ def main(args: Args):
             if "relation_reward" in infos:
                 metrics["relation_reward"] += infos["relation_reward"].mean().item()
             if "phase_index" in infos:
-                metrics["grasp_phase"] += (
-                    (infos["phase_index"] == 0).float().mean().item()
-                )
-                metrics["place_phase"] += (
-                    (infos["phase_index"] == 1).float().mean().item()
-                )
+                for phase_index, phase_config in enumerate(PHASE_CONFIGS):
+                    metrics[f"phase_{phase_index}_{phase_config['name']}"] += (
+                        (infos["phase_index"] == phase_index).float().mean().item()
+                    )
             episode_info = infos.get("episode", {})
             if "success_once" in episode_info:
                 metrics["success_once"] += (
@@ -529,13 +545,21 @@ def main(args: Args):
 
         if iteration % args.log_interval == 0:
             denominator = max(1, iteration * args.num_steps)
+            phase_metrics = " ".join(
+                "phase_{}_{}={:.3f}".format(
+                    phase_index,
+                    phase_config["name"],
+                    metrics["phase_{}_{}".format(phase_index, phase_config["name"])]
+                    / denominator,
+                )
+                for phase_index, phase_config in enumerate(PHASE_CONFIGS)
+            )
             print(
                 f"iteration={iteration} step={global_step} "
                 f"reward={metrics['reward'] / denominator:.4f} "
                 f"task={metrics['task_reward'] / denominator:.4f} "
                 f"relation={metrics['relation_reward'] / denominator:.4f} "
-                f"grasp_phase={metrics['grasp_phase'] / denominator:.3f} "
-                f"place_phase={metrics['place_phase'] / denominator:.3f} "
+                f"{phase_metrics} "
                 f"success_once={metrics['success_once'] / denominator:.3f} "
                 f"policy_loss={final_policy_loss:.4f} "
                 f"value_loss={final_value_loss:.4f} "

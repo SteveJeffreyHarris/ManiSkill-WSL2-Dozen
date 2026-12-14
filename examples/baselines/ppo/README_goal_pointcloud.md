@@ -12,10 +12,10 @@ examples/baselines/ppo/ppo_goal_pointcloud.py
 - `P_gripper`：夹爪点云；
 - `P_env`：环境点云。
 
-策略同时接收当前点云和目标关键帧点云。奖励由任务奖励和点云关系奖励组成：
+策略同时接收当前点云和目标关键帧点云。当前版本关闭官方 dense reward，仅使用点云关系奖励：
 
 \[
-r = r_{task} + \lambda_{rel} r_{rel}
+r = \lambda_{rel} r_{rel}
 \]
 
 \[
@@ -235,15 +235,33 @@ M_env       [1024]
 
 ## 7. 阶段配置
 
-当前脚本使用两个阶段：
+当前脚本使用五个阶段，关键帧为 `30 / 40 / 50 / 60 / 74`，其中 `74` 是当前 demo 的尾帧：
 
 ```python
 PHASE_CONFIGS = [
     {
+        "name": "approach",
+        "goal_frame": 30,
+        "relation_weight": 1.0,
+        "threshold": 0.70,
+    },
+    {
         "name": "grasp",
         "goal_frame": 40,
         "relation_weight": 1.0,
-        "threshold": 0.8,
+        "threshold": 0.80,
+    },
+    {
+        "name": "lift",
+        "goal_frame": 50,
+        "relation_weight": 1.0,
+        "threshold": 0.85,
+    },
+    {
+        "name": "transfer",
+        "goal_frame": 60,
+        "relation_weight": 1.0,
+        "threshold": 0.90,
     },
     {
         "name": "place",
@@ -385,8 +403,11 @@ runs/<exp-name>/final_ckpt.pt
 reward
 task
 relation
-grasp_phase
-place_phase
+phase_0_approach
+phase_1_grasp
+phase_2_lift
+phase_3_transfer
+phase_4_place
 success_once
 policy_loss
 value_loss
@@ -398,8 +419,8 @@ fps
 示例：
 
 ```text
-iteration=1 step=16 reward=0.2585 task=0.0483 relation=0.2102
-iteration=2 step=32 reward=0.2515 task=0.0391 relation=0.2123
+iteration=1 step=16 reward=0.2102 task=0.0000 relation=0.2102 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
+iteration=2 step=32 reward=0.2123 task=0.0000 relation=0.2123 phase_0_approach=1.000 phase_1_grasp=0.000 phase_2_lift=0.000 phase_3_transfer=0.000 phase_4_place=0.000
 ```
 
 ---
@@ -417,7 +438,7 @@ iteration=2 step=32 reward=0.2515 task=0.0391 relation=0.2123
 | `--num-minibatches` | PPO minibatch 数 |
 | `--update-epochs` | PPO 更新轮数 |
 | `--relation-reward-scale` | 关系奖励权重 |
-| `--reward-scale` | 总奖励缩放 |
+| `--reward-scale` | 关系奖励总缩放 |
 | `--learning-rate` | 学习率 |
 | `--total-timesteps` | 总训练步数 |
 
