@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import os
 import random
 import time
@@ -19,7 +20,10 @@ from torch.distributions.normal import Normal
 import mani_skill.envs
 from mani_skill.utils.wrappers.flatten import FlattenActionSpaceWrapper
 from mani_skill.utils.wrappers.goal_pointcloud import GoalConditionedPointCloudWrapper
-from mani_skill.utils.rewards import GoalConditionedRelationRewardWrapper
+from mani_skill.utils.rewards import (
+    GoalConditionedRelationRewardWrapper,
+    ValueStagnationTracker,
+)
 from mani_skill.vector.wrappers.gymnasium import ManiSkillVectorEnv
 
 
@@ -303,6 +307,11 @@ class Args:
     target_kl: float = 0.1
     reward_scale: float = 1.0
     relation_reward_scale: float = 1.0
+    value_stagnation_weight: float = 0.05
+    value_stagnation_window: int = 5
+    value_stagnation_epsilon: float = 1e-3
+    value_stagnation_warmup_steps: int = 1000
+    target_update_tau: float = 0.005
     save_model: bool = True
     checkpoint: Optional[str] = None
     log_interval: int = 1
@@ -379,6 +388,27 @@ def main(args: Args):
         agent.load_state_dict(torch.load(args.checkpoint, map_location=device))
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
+    target_agent = copy.deepcopy(agent).to(device)
+    target_agent.eval()
+    for parameter in target_agent.parameters():
+        parameter.requires_grad_(False)
+
+    stagnation_tracker = ValueStagnationTracker(
+        num_envs=args.num_envs,
+        window_size=args.value_stagnation_window,
+        epsilon=args.value_stagnation_epsilon,
+        penalty_weight=args.value_stagnation_weight,
+        device=device,
+    )
+    with torch.no_grad():
+        initial_target_value = target_agent.get_value(
+            next_observation, next_goal
+        ).flatten()
+    stagnation_tracker.update(
+        initial_target_value,
+        torch.zeros(args.num_envs, device=device, dtype=torch.long),
+    )
+
     observations = DictStorage(
         (args.num_steps, args.num_envs),
         {key: value[0] for key, value in next_observation.items()},
@@ -425,9 +455,39 @@ def main(args: Args):
             next_done = torch.logical_or(terminations, truncations).to(
                 device=device, dtype=torch.float32
             )
-            rewards[step] = reward.reshape(-1).to(device) * args.reward_scale
+
+            with torch.no_grad():
+                next_target_value = target_agent.get_value(
+                    next_observation, next_goal
+                ).flatten()
+
+            if "phase_index" in infos and "next_phase_index" in infos:
+                phase_index = infos["phase_index"].to(device)
+                next_phase_index = infos["next_phase_index"].to(device)
+                phase_changed = phase_index != next_phase_index
+            else:
+                next_phase_index = torch.zeros(
+                    args.num_envs, device=device, dtype=torch.long
+                )
+                phase_changed = torch.zeros(
+                    args.num_envs, device=device, dtype=torch.bool
+                )
+
+            stagnation_tracker.reset(next_done.bool() | phase_changed)
+            stagnation_penalty, value_improvement, stagnation_ready = (
+                stagnation_tracker.update(next_target_value, next_phase_index)
+            )
+            if global_step < args.value_stagnation_warmup_steps:
+                stagnation_penalty = torch.zeros_like(stagnation_penalty)
+
+            rewards[step] = (
+                reward.reshape(-1).to(device) + stagnation_penalty
+            ) * args.reward_scale
 
             metrics["reward"] += reward.mean().item()
+            metrics["value_stagnation_penalty"] += stagnation_penalty.mean().item()
+            metrics["value_improvement"] += value_improvement.mean().item()
+            metrics["value_stagnation_ready"] += stagnation_ready.float().mean().item()
             if "task_reward" in infos:
                 metrics["task_reward"] += infos["task_reward"].mean().item()
             if "relation_reward" in infos:
@@ -543,6 +603,14 @@ def main(args: Args):
             if args.target_kl is not None and final_kl > args.target_kl:
                 break
 
+        with torch.no_grad():
+            for target_parameter, parameter in zip(
+                target_agent.parameters(), agent.parameters()
+            ):
+                target_parameter.mul_(args.target_update_tau).add_(
+                    parameter, alpha=1.0 - args.target_update_tau
+                )
+
         if iteration % args.log_interval == 0:
             denominator = max(1, iteration * args.num_steps)
             phase_metrics = " ".join(
@@ -559,6 +627,9 @@ def main(args: Args):
                 f"reward={metrics['reward'] / denominator:.4f} "
                 f"task={metrics['task_reward'] / denominator:.4f} "
                 f"relation={metrics['relation_reward'] / denominator:.4f} "
+                f"value_penalty={metrics['value_stagnation_penalty'] / denominator:.4f} "
+                f"value_improvement={metrics['value_improvement'] / denominator:.4f} "
+                f"stagnation_ready={metrics['value_stagnation_ready'] / denominator:.3f} "
                 f"{phase_metrics} "
                 f"success_once={metrics['success_once'] / denominator:.3f} "
                 f"policy_loss={final_policy_loss:.4f} "

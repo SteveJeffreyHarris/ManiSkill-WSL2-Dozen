@@ -403,6 +403,9 @@ runs/<exp-name>/final_ckpt.pt
 reward
 task
 relation
+value_penalty
+value_improvement
+stagnation_ready
 phase_0_approach
 phase_1_grasp
 phase_2_lift
@@ -425,7 +428,46 @@ iteration=2 step=32 reward=0.2123 task=0.0000 relation=0.2123 phase_0_approach=1
 
 ---
 
-## 10. 关键参数
+## 10. 价值停滞惩罚
+
+脚本使用 EMA target critic 估计 \(V_{\bar\theta}(s,g)\)，并对最近 \(K\) 步价值没有提升的状态施加惩罚：
+
+\[
+p_t^{(K)}
+=
+-\lambda
+\max
+\left(
+0,
+\epsilon-
+[V_{\bar\theta}(s_t,g)-V_{\bar\theta}(s_{t-K},g)]
+\right)
+\]
+
+特点：
+
+- 只惩罚，不额外奖励价值上升；
+- 不需要高 relation reward 门控；
+- phase 切换时重置价值历史；
+- episode reset 时重置价值历史；
+- 前 `value_stagnation_warmup_steps` 步不启用；
+- target critic 使用 EMA 更新。
+
+相关参数：
+
+```text
+--value-stagnation-weight 0.05
+--value-stagnation-window 5
+--value-stagnation-epsilon 0.001
+--value-stagnation-warmup-steps 1000
+--target-update-tau 0.005
+```
+
+将 `--value-stagnation-weight` 设为 `0` 可关闭该惩罚。
+
+---
+
+## 11. 关键参数
 
 | 参数 | 含义 |
 |---|---|
@@ -439,12 +481,17 @@ iteration=2 step=32 reward=0.2123 task=0.0000 relation=0.2123 phase_0_approach=1
 | `--update-epochs` | PPO 更新轮数 |
 | `--relation-reward-scale` | 关系奖励权重 |
 | `--reward-scale` | 关系奖励总缩放 |
+| `--value-stagnation-weight` | 价值停滞惩罚权重，`0` 表示关闭 |
+| `--value-stagnation-window` | 价值停滞检测窗口 \(K\) |
+| `--value-stagnation-epsilon` | 最小价值改善阈值 |
+| `--value-stagnation-warmup-steps` | 惩罚启用前的训练步数 |
+| `--target-update-tau` | Target critic EMA 更新系数 |
 | `--learning-rate` | 学习率 |
 | `--total-timesteps` | 总训练步数 |
 
 ---
 
-## 11. 测试
+## 12. 测试
 
 关系奖励测试：
 
@@ -458,6 +505,12 @@ python tools/test_relation_reward.py
 python tools/test_phase_gating.py
 ```
 
+价值停滞惩罚测试：
+
+```bash
+python tools/test_value_stagnation.py
+```
+
 WSL2 + Dozen：
 
 ```bash
@@ -466,7 +519,7 @@ python tools/wsl2_dozen/run_maniskill_dozen.py tools/test_phase_gating.py
 
 ---
 
-## 12. 常见问题
+## 13. 常见问题
 
 ### `KeyError: 'panda'`
 
@@ -519,7 +572,7 @@ Replayed 1 episodes, 1/1=100.00% demos saved
 
 ---
 
-## 13. 当前限制
+## 14. 当前限制
 
 - 当前脚本主要面向 `PickCube-v1`；
 - 尚未集成独立 evaluation 和视频录制；
