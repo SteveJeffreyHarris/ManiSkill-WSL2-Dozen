@@ -28,6 +28,7 @@ with open(os.path.join(_runtime_layer_dir, "VkLayer_dozen_compat.json"), "w") as
 os.environ["VK_LAYER_PATH"] = _runtime_layer_dir
 os.environ["VK_INSTANCE_LAYERS"] = "VK_LAYER_DOZEN_compat"
 os.environ["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/dzn_icd.json"
+os.environ["MS_DOZEN_NO_CUDA_INTEROP"] = "1"
 os.environ.setdefault("MS_SKIP_ASSET_DOWNLOAD_PROMPT", "1")
 
 import sapien

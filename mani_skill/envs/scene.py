@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Mapping, Optional, Tuple, Union, cast
@@ -416,7 +417,11 @@ class ManiSkillScene:
         # note that this design is such that no GPU memory is allocated for memory unless requested for, which can occur
         # after the e.g. physx GPU simulation is initialized.
         if self.gpu_sim_enabled:
-            if not self.parallel_in_single_scene:
+            if os.environ.get("MS_DOZEN_NO_CUDA_INTEROP") == "1":
+                self.px.sync_poses_gpu_to_cpu()
+                for sub_scene in self.sub_scenes:
+                    sub_scene.update_render()
+            elif not self.parallel_in_single_scene:
                 if self.render_system_group is None:
                     self._setup_gpu_rendering()
                 if not self._sensors_initialized and update_sensors:

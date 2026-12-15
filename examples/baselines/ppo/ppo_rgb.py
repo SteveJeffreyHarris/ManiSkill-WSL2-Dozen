@@ -173,6 +173,14 @@ class DictArray(object):
         new_buffer_shape = next(iter(new_dict.values())).shape[:len(shape)]
         return DictArray(new_buffer_shape, None, data_dict=new_dict)
 
+def move_obs_to_device(obs, device):
+    if isinstance(obs, dict):
+        return {key: move_obs_to_device(value, device) for key, value in obs.items()}
+    if isinstance(obs, torch.Tensor):
+        return obs.to(device)
+    return obs
+
+
 class NatureCNN(nn.Module):
     def __init__(self, sample_obs):
         super().__init__()
@@ -370,7 +378,9 @@ if __name__ == "__main__":
     global_step = 0
     start_time = time.time()
     next_obs, _ = envs.reset(seed=args.seed)
+    next_obs = move_obs_to_device(next_obs, device)
     eval_obs, _ = eval_envs.reset(seed=args.seed)
+    eval_obs = move_obs_to_device(eval_obs, device)
     next_done = torch.zeros(args.num_envs, device=device)
     print(f"####")
     print(f"args.num_iterations={args.num_iterations} args.num_envs={args.num_envs} args.num_eval_envs={args.num_eval_envs}")
@@ -392,11 +402,13 @@ if __name__ == "__main__":
             print("Evaluating")
             stime = time.perf_counter()
             eval_obs, _ = eval_envs.reset()
+            eval_obs = move_obs_to_device(eval_obs, device)
             eval_metrics = defaultdict(list)
             num_episodes = 0
             for _ in range(args.num_eval_steps):
                 with torch.no_grad():
                     eval_obs, eval_rew, eval_terminations, eval_truncations, eval_infos = eval_envs.step(agent.get_action(eval_obs, deterministic=True))
+                    eval_obs = move_obs_to_device(eval_obs, device)
                     if "final_info" in eval_infos:
                         mask = eval_infos["_final_info"]
                         num_episodes += mask.sum()
@@ -438,6 +450,7 @@ if __name__ == "__main__":
 
             # TRY NOT TO MODIFY: execute the game and log data.
             next_obs, reward, terminations, truncations, infos = envs.step(action)
+            next_obs = move_obs_to_device(next_obs, device)
             next_done = torch.logical_or(terminations, truncations).to(torch.float32)
             rewards[step] = reward.view(-1) * args.reward_scale
 
@@ -447,6 +460,9 @@ if __name__ == "__main__":
                 for k, v in final_info["episode"].items():
                     logger.add_scalar(f"train/{k}", v[done_mask].float().mean(), global_step)
 
+                infos["final_observation"] = move_obs_to_device(
+                    infos["final_observation"], device
+                )
                 for k in infos["final_observation"]:
                     infos["final_observation"][k] = infos["final_observation"][k][done_mask]
                 with torch.no_grad():

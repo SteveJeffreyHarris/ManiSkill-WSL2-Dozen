@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -160,7 +161,11 @@ class RenderCamera:
     def get_picture(self, names: Union[str, list[str]]) -> list[torch.Tensor]:
         if isinstance(names, str):
             names = [names]
-        if self.scene.gpu_sim_enabled and not self.scene.parallel_in_single_scene:
+        if (
+            self.scene.gpu_sim_enabled
+            and not self.scene.parallel_in_single_scene
+            and os.environ.get("MS_DOZEN_NO_CUDA_INTEROP") != "1"
+        ):
             if SAPIEN_RENDER_SYSTEM == "3.0":
                 return [
                     self.camera_group.get_picture_cuda(name).torch() for name in names
@@ -175,9 +180,12 @@ class RenderCamera:
                 ]
             else:
                 return [
-                    common.to_tensor(self._render_cameras[0].get_picture(name))[
-                        None, ...
-                    ]
+                    torch.stack(
+                        [
+                            common.to_tensor(camera.get_picture(name))
+                            for camera in self._render_cameras
+                        ]
+                    )
                     for name in names
                 ]
 
@@ -267,10 +275,14 @@ class RenderCamera:
     #     self._render_cameras[0].set_texture_array(name, textures)
 
     def take_picture(self) -> None:
-        if self.scene.gpu_sim_enabled:
+        if (
+            self.scene.gpu_sim_enabled
+            and os.environ.get("MS_DOZEN_NO_CUDA_INTEROP") != "1"
+        ):
             self.camera_group.take_picture()
         else:
-            self._render_cameras[0].take_picture()
+            for camera in self._render_cameras:
+                camera.take_picture()
 
     @property
     def _cuda_buffer(self):
