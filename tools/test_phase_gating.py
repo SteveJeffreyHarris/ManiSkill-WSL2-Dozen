@@ -94,8 +94,8 @@ def test_reward_wrapper_integration():
     env = GoalConditionedRelationRewardWrapper(
         env,
         goal_bank_dir=Path(__file__).resolve().parents[1]
-        / "data/pickcube_goal_bank_512_wristcam",
-        phase_configs=PHASE_CONFIGS,
+        / "data/pickcube_goal_bank_512_wristcam_triton",
+        phase_configs=[PHASE_CONFIGS[-1]],
         threshold=0.8,
         consecutive_steps=3,
     )
@@ -103,7 +103,7 @@ def test_reward_wrapper_integration():
     observation, info = env.reset(seed=0)
     assert observation["P_obj"].shape == (1, 512, 3)
     assert info["phase_index"].tolist() == [0]
-    assert info["phase_name"] == [PHASE_CONFIGS[0]["name"]]
+    assert info["phase_name"] == [PHASE_CONFIGS[-1]["name"]]
 
     for step in range(3):
         observation, reward, _, _, info = env.step(

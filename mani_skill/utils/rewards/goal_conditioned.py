@@ -21,12 +21,14 @@ class GoalConditionedRelationRewardWrapper(gym.Wrapper):
         relation_reward_scale: float = 1.0,
         threshold: float = 0.8,
         consecutive_steps: int = 3,
+        compute_relation_reward: bool = True,
     ) -> None:
         self.base_env: BaseEnv = env.unwrapped
         super().__init__(env)
         self.device = self.base_env.device
         self.num_envs = self.base_env.num_envs
         self.relation_reward_scale = relation_reward_scale
+        self.compute_relation_reward = compute_relation_reward
         self.relation_reward_fn = relation_reward_fn or PointCloudRelationReward()
         self.goal_keys = (
             "P_obj",
@@ -38,6 +40,14 @@ class GoalConditionedRelationRewardWrapper(gym.Wrapper):
         )
         self.relation_keys = self.goal_keys
         self.goals = self._load_goals(Path(goal_bank_dir), phase_configs)
+        self.goal_components_cache = (
+            {
+                frame: self.relation_reward_fn.encode(goal)
+                for frame, goal in self.goals.items()
+            }
+            if self.compute_relation_reward
+            else {}
+        )
         self.phase_gate = ThresholdPhaseGate(
             phase_configs=phase_configs,
             num_envs=self.num_envs,
@@ -103,12 +113,14 @@ class GoalConditionedRelationRewardWrapper(gym.Wrapper):
         return goal_observation
 
     def _compute_relation_reward(self, observation: Mapping[str, torch.Tensor]):
-        goal_frames = self.phase_gate.get_goal_frames()
         relation_reward = torch.zeros(
             self.num_envs, device=self.device, dtype=torch.float32
         )
         relation_distance = torch.zeros_like(relation_reward)
+        if not self.compute_relation_reward:
+            return relation_reward, relation_distance
 
+        goal_frames = self.phase_gate.get_goal_frames()
         for frame in torch.unique(goal_frames).cpu().tolist():
             if frame < 0:
                 continue
@@ -121,7 +133,11 @@ class GoalConditionedRelationRewardWrapper(gym.Wrapper):
                 key: observation[key][mask] for key in self.relation_keys
             }
             goal = self._expand_goal(self.goals[int(frame)], batch_size)
-            result = self.relation_reward_fn(current, goal)
+            result = self.relation_reward_fn(
+                current,
+                goal,
+                goal_components=self.goal_components_cache[int(frame)],
+            )
             relation_reward[mask] = result["reward"]
             relation_distance[mask] = result["relation_distance"]
 

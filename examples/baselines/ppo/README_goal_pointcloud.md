@@ -12,10 +12,16 @@ examples/baselines/ppo/ppo_goal_pointcloud.py
 - `P_gripper`：夹爪点云；
 - `P_env`：环境点云。
 
-策略同时接收当前点云和目标关键帧点云。当前版本关闭官方 dense reward，仅使用点云关系奖励：
+策略同时接收当前点云和目标关键帧点云。默认关闭官方 dense reward，仅使用点云关系奖励：
 
 \[
 r = \lambda_{rel} r_{rel}
+\]
+
+添加 `--official-reward` 后改用官方 `normalized_dense` 奖励，并自动将关系奖励权重设为 `0`：
+
+\[
+r = r_{official}
 \]
 
 \[
@@ -37,12 +43,14 @@ L_{rel} = w_{GO}L_{GO} + w_{OE}L_{OE} + w_{GE}L_{GE}
 ```text
 examples/baselines/ppo/ppo_goal_pointcloud.py
 mani_skill/utils/wrappers/goal_pointcloud.py
+mani_skill/utils/pointcloud_sampling.py
 mani_skill/utils/rewards/pointcloud_relation.py
 mani_skill/utils/rewards/phase_gating.py
 mani_skill/utils/rewards/goal_conditioned.py
 tools/extract_goal_pointclouds.py
 tools/test_relation_reward.py
 tools/test_phase_gating.py
+tools/test_pointcloud_sampling.py
 ```
 
 ---
@@ -54,6 +62,7 @@ tools/test_phase_gating.py
 - Python 3.10+；
 - ManiSkill 3；
 - PyTorch；
+- Triton（Linux CUDA 版 PyTorch 通常自带）；
 - `h5py`；
 - SAPIEN；
 - PickCube 所需资产。
@@ -95,14 +104,14 @@ trajectory.json
 
 ---
 
-## 4. 生成双相机 512×512 Demo
+## 4. 生成双相机 128×128 Demo
 
 当前训练使用两个相机：
 
 - `base_camera`；
 - `hand_camera`。
 
-需要把 demo 副本配置为 `panda_wristcam`，并将相机分辨率设置为 `512×512`。
+需要把 demo 副本配置为 `panda_wristcam`，并将相机分辨率设置为 `128×128`。
 
 在仓库根目录执行：
 
@@ -113,7 +122,7 @@ import shutil
 from pathlib import Path
 
 src = Path.home() / ".maniskill/demos/PickCube-v1/motionplanning"
-dst = Path("data/pickcube_demo_512_wristcam")
+dst = Path("data/pickcube_demo_128_wristcam")
 dst.mkdir(parents=True, exist_ok=True)
 
 shutil.copy2(src / "trajectory.h5", dst / "trajectory.h5")
@@ -123,7 +132,7 @@ with open(src / "trajectory.json", "r", encoding="utf-8") as f:
 
 kwargs = metadata["env_info"]["env_kwargs"]
 kwargs["robot_uids"] = "panda_wristcam"
-kwargs["sensor_configs"] = {"width": 512, "height": 512}
+kwargs["sensor_configs"] = {"width": 128, "height": 128}
 
 with open(dst / "trajectory.json", "w", encoding="utf-8") as f:
     json.dump(metadata, f, indent=2, ensure_ascii=False)
@@ -138,7 +147,7 @@ PY
 python - <<'PY'
 import h5py
 
-path = "data/pickcube_demo_512_wristcam/trajectory.h5"
+path = "data/pickcube_demo_128_wristcam/trajectory.h5"
 with h5py.File(path, "a") as f:
     for name in f.keys():
         articulations = f[f"{name}/env_states/articulations"]
@@ -158,7 +167,7 @@ PY
 
 ```bash
 python -m mani_skill.trajectory.replay_trajectory \
-  --traj-path data/pickcube_demo_512_wristcam/trajectory.h5 \
+  --traj-path data/pickcube_demo_128_wristcam/trajectory.h5 \
   --use-env-states \
   --obs-mode pointcloud \
   --save-traj \
@@ -172,7 +181,7 @@ python -m mani_skill.trajectory.replay_trajectory \
 ```bash
 python tools/wsl2_dozen/run_maniskill_dozen.py \
   mani_skill/trajectory/replay_trajectory.py \
-  --traj-path data/pickcube_demo_512_wristcam/trajectory.h5 \
+  --traj-path data/pickcube_demo_128_wristcam/trajectory.h5 \
   --use-env-states \
   --obs-mode pointcloud \
   --save-traj \
@@ -182,8 +191,8 @@ python tools/wsl2_dozen/run_maniskill_dozen.py \
 回放成功后生成：
 
 ```text
-data/pickcube_demo_512_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.h5
-data/pickcube_demo_512_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.json
+data/pickcube_demo_128_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.h5
+data/pickcube_demo_128_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.json
 ```
 
 ---
@@ -194,16 +203,18 @@ data/pickcube_demo_512_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.jso
 
 ```bash
 python tools/extract_goal_pointclouds.py \
-  --traj-path data/pickcube_demo_512_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.h5 \
-  --output-dir data/pickcube_goal_bank_512_wristcam \
+  --traj-path data/pickcube_demo_128_wristcam/trajectory.pointcloud.pd_joint_pos.physx_cpu.h5 \
+  --output-dir data/pickcube_goal_bank_128_wristcam_triton \
   --robot-state-key env_states/articulations/panda_wristcam \
-  --frames 0,10,20,30,40,50,60,74
+  --frames 0,10,20,30,40,50,60,74 \
+  --device cuda \
+  --max-pre-sample 8192
 ```
 
 生成目录：
 
 ```text
-data/pickcube_goal_bank_512_wristcam/
+data/pickcube_goal_bank_128_wristcam_triton/
 ├── manifest.json
 ├── traj_0_frame_000.pt
 ├── traj_0_frame_010.pt
@@ -235,7 +246,7 @@ M_env       [1024]
 
 ## 7. 阶段配置
 
-当前脚本使用五个阶段，关键帧为 `30 / 40 / 50 / 60 / 74`，其中 `74` 是当前 demo 的尾帧：
+默认启用固定 Goal 模式：始终使用尾帧 `74`，不进行阶段切换。添加 `--no-fixed-goal` 后才启用下面的五阶段课程，关键帧为 `30 / 40 / 50 / 60 / 74`：
 
 ```python
 PHASE_CONFIGS = [
@@ -292,6 +303,17 @@ examples/baselines/ppo/ppo_goal_pointcloud.py
 
 ---
 
+## 7.1 点云采样与 Goal 缓存
+
+- CUDA 上使用 Triton FPS，CPU 上使用 PyTorch 回退实现；
+- Goal Bank 提取和训练使用同一套采样代码；
+- 固定 Goal 的神经网络特征和关系分量会缓存，避免每个 step 重复计算；
+- 官方奖励 + 固定 Goal 时直接跳过关系奖励计算；
+- 停滞惩罚权重为 `0` 时不创建 target critic，也不做额外价值前向；
+- 切换阶段或 reset 时，阶段门控仍按原逻辑重置。
+
+---
+
 ## 8. 训练命令
 
 ### 8.1 CPU / WSL2
@@ -307,7 +329,7 @@ python examples/baselines/ppo/ppo_goal_pointcloud.py \
   --num-envs 1 \
   --num-minibatches 1 \
   --update-epochs 4 \
-  --sensor-size 256 \
+  --sensor-size 128 \
   --learning-rate 3e-4 \
   --relation-reward-scale 1.0 \
   --reward-scale 1.0 \
@@ -326,7 +348,7 @@ python tools/wsl2_dozen/run_maniskill_dozen.py \
   --num-envs 1 \
   --num-minibatches 1 \
   --update-epochs 4 \
-  --sensor-size 256 \
+  --sensor-size 128 \
   --learning-rate 3e-4 \
   --relation-reward-scale 1.0 \
   --reward-scale 1.0 \
@@ -347,7 +369,7 @@ python examples/baselines/ppo/ppo_goal_pointcloud.py \
   --num-envs 16 \
   --num-minibatches 4 \
   --update-epochs 4 \
-  --sensor-size 256 \
+  --sensor-size 128 \
   --learning-rate 3e-4 \
   --relation-reward-scale 1.0 \
   --reward-scale 1.0 \
@@ -504,6 +526,7 @@ p_t^{(K)}
 | 参数 | 含义 |
 |---|---|
 | `--goal-bank-dir` | Goal Bank 路径 |
+| `--fixed-goal` | 固定使用尾帧 Goal；`--no-fixed-goal` 启用五阶段课程 |
 | `--sensor-size` | 两个相机的分辨率 |
 | `--sim-backend` | `physx_cpu` 或 `physx_cuda` |
 | `--cuda` | 是否使用 CUDA 训练网络 |
@@ -512,7 +535,8 @@ p_t^{(K)}
 | `--num-minibatches` | PPO minibatch 数 |
 | `--update-epochs` | PPO 更新轮数 |
 | `--relation-reward-scale` | 关系奖励权重 |
-| `--reward-scale` | 关系奖励总缩放 |
+| `--official-reward` | 使用官方 `normalized_dense` 奖励，并关闭关系奖励 |
+| `--reward-scale` | 奖励总缩放 |
 | `--value-stagnation-weight` | 价值停滞惩罚权重，`0` 表示关闭 |
 | `--value-stagnation-window` | 价值停滞检测窗口 \(K\) |
 | `--value-stagnation-epsilon` | 最小价值改善阈值 |
@@ -545,6 +569,12 @@ python tools/test_phase_gating.py
 
 ```bash
 python tools/test_value_stagnation.py
+```
+
+CUDA/CPU FPS 一致性测试：
+
+```bash
+python tools/test_pointcloud_sampling.py
 ```
 
 WSL2 + Dozen：
@@ -600,7 +630,7 @@ Replayed 1 episodes, 1/1=100.00% demos saved
 
 可以尝试：
 
-- 将 `--sensor-size 256` 改为 `128`；
+- 将 `--sensor-size 128` 改为 `128`；
 - 减少 `P_env` 点数；
 - 减少 `--num-envs`；
 - 使用 GPU；

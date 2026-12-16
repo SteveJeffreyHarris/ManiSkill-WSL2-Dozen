@@ -6,6 +6,8 @@ import h5py
 import numpy as np
 import torch
 
+from mani_skill.utils.pointcloud_sampling import sample_fixed_points
+
 
 def parse_args():
     parser = argparse.ArgumentParser()
@@ -19,6 +21,8 @@ def parse_args():
     parser.add_argument("--num-obj", type=int, default=512)
     parser.add_argument("--num-gripper", type=int, default=256)
     parser.add_argument("--num-env", type=int, default=1024)
+    parser.add_argument("--max-pre-sample", type=int, default=8192)
+    parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--seed", type=int, default=0)
     return parser.parse_args()
 
@@ -43,32 +47,23 @@ def world_to_robot_base(points, robot_pose):
     return (np.asarray(points, dtype=np.float64) - position) @ rotation
 
 
-def farthest_point_sampling(points, num_points, rng):
-    points = np.asarray(points, dtype=np.float32)
-    num_valid = len(points)
-    num_sample = min(num_points, num_valid)
-    if num_sample == 0:
-        raise ValueError("Cannot sample an empty point cloud")
-
-    selected = np.empty(num_sample, dtype=np.int64)
-    distances = np.full(num_valid, np.inf, dtype=np.float32)
-    farthest = int(rng.integers(num_valid))
-
-    for i in range(num_sample):
-        selected[i] = farthest
-        diff = points - points[farthest]
-        dist = np.einsum("ij,ij->i", diff, diff)
-        distances = np.minimum(distances, dist)
-        farthest = int(np.argmax(distances))
-
-    sampled = points[selected]
-    if num_sample < num_points:
-        padding = np.zeros((num_points - num_sample, 3), dtype=np.float32)
-        sampled = np.concatenate([sampled, padding], axis=0)
-
-    mask = np.zeros(num_points, dtype=bool)
-    mask[:num_sample] = True
-    return sampled, mask
+def sample_category(points, mask, num_points, device, max_pre_sample):
+    category_points = torch.from_numpy(points[mask]).to(
+        device=device,
+        dtype=torch.float32,
+    ).unsqueeze(0)
+    valid = torch.ones(
+        category_points.shape[:2],
+        dtype=torch.bool,
+        device=device,
+    )
+    sampled, sampled_mask = sample_fixed_points(
+        category_points,
+        valid,
+        num_points,
+        max_pre_sample=max_pre_sample,
+    )
+    return sampled[0].cpu().numpy(), sampled_mask[0].cpu().numpy()
 
 
 def main():
@@ -77,7 +72,7 @@ def main():
     gripper_ids = {int(value) for value in args.gripper_ids.split(",") if value.strip()}
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    rng = np.random.default_rng(args.seed)
+    torch.manual_seed(args.seed)
     manifest = []
 
     with h5py.File(args.traj_path, "r") as trajectory:
@@ -106,11 +101,27 @@ def main():
             robot_pose = np.asarray(robot_states[frame]).reshape(-1)[:7]
             points_base = world_to_robot_base(points_world, robot_pose)
 
-            p_obj, m_obj = farthest_point_sampling(points_base[obj_mask], args.num_obj, rng)
-            p_gripper, m_gripper = farthest_point_sampling(
-                points_base[gripper_mask], args.num_gripper, rng
+            p_obj, m_obj = sample_category(
+                points_base,
+                obj_mask,
+                args.num_obj,
+                args.device,
+                args.max_pre_sample,
             )
-            p_env, m_env = farthest_point_sampling(points_base[env_mask], args.num_env, rng)
+            p_gripper, m_gripper = sample_category(
+                points_base,
+                gripper_mask,
+                args.num_gripper,
+                args.device,
+                args.max_pre_sample,
+            )
+            p_env, m_env = sample_category(
+                points_base,
+                env_mask,
+                args.num_env,
+                args.device,
+                args.max_pre_sample,
+            )
 
             output = {
                 "P_obj": torch.from_numpy(p_obj),

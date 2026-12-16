@@ -5,69 +5,11 @@ import torch
 
 from mani_skill.envs.sapien_env import BaseEnv
 from mani_skill.utils import common
+from mani_skill.utils.pointcloud_sampling import sample_fixed_points
 from mani_skill.utils.geometry.rotation_conversions import (
     quaternion_apply,
     quaternion_invert,
 )
-
-
-def _random_pre_sample(points: torch.Tensor, valid: torch.Tensor, max_points: int):
-    batch_size, num_points, _ = points.shape
-    max_points = min(max_points, num_points)
-    scores = torch.rand(
-        (batch_size, num_points), device=points.device, dtype=points.dtype
-    )
-    scores = scores.masked_fill(~valid, -torch.inf)
-    indices = scores.topk(max_points, dim=1).indices
-    sampled_points = torch.gather(
-        points, 1, indices.unsqueeze(-1).expand(-1, -1, 3)
-    )
-    sampled_valid = torch.gather(valid, 1, indices)
-    return sampled_points, sampled_valid
-
-
-def _farthest_point_sampling(
-    points: torch.Tensor, valid: torch.Tensor, num_points: int
-):
-    batch_size, max_points, _ = points.shape
-    num_points = min(num_points, max_points)
-    device = points.device
-
-    selected = torch.zeros(
-        (batch_size, num_points), device=device, dtype=torch.long
-    )
-    selected_valid = torch.zeros(
-        (batch_size, num_points), device=device, dtype=torch.bool
-    )
-    distances = torch.full(
-        (batch_size, max_points), torch.inf, device=device, dtype=points.dtype
-    )
-    distances = distances.masked_fill(~valid, torch.inf)
-
-    initial_scores = torch.rand(
-        (batch_size, max_points), device=device, dtype=points.dtype
-    ).masked_fill(~valid, -torch.inf)
-    farthest = initial_scores.argmax(dim=1)
-    batch_indices = torch.arange(batch_size, device=device)
-
-    for index in range(num_points):
-        selected[:, index] = farthest
-        current_valid = valid[batch_indices, farthest]
-        selected_valid[:, index] = current_valid
-
-        current = points[batch_indices, farthest]
-        diff = points - current.unsqueeze(1)
-        dist = torch.einsum("bnd,bnd->bn", diff, diff)
-        distances = torch.minimum(distances, dist)
-        distances = distances.masked_fill(~valid, torch.inf)
-        distances[batch_indices, farthest] = torch.inf
-        farthest = distances.argmax(dim=1)
-
-    sampled = torch.gather(
-        points, 1, selected.unsqueeze(-1).expand(-1, -1, 3)
-    )
-    sampled = sampled.masked_fill(~selected_valid.unsqueeze(-1), 0)
-    return sampled, selected_valid
 
 
 def _sample_fixed_points(
@@ -76,10 +18,7 @@ def _sample_fixed_points(
     num_points: int,
     max_pre_sample: int,
 ):
-    sampled_points, sampled_valid = _random_pre_sample(
-        points, valid, max_pre_sample
-    )
-    return _farthest_point_sampling(sampled_points, sampled_valid, num_points)
+    return sample_fixed_points(points, valid, num_points, max_pre_sample)
 
 
 class GoalConditionedPointCloudWrapper(gym.ObservationWrapper):

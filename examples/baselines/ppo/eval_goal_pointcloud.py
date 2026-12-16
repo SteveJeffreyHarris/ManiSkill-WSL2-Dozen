@@ -30,16 +30,22 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--goal-bank-dir",
         type=str,
-        default="data/pickcube_goal_bank_512_wristcam",
+        default="data/pickcube_goal_bank_128_wristcam_triton",
     )
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--num-episodes", type=int, default=5)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-steps", type=int, default=100)
-    parser.add_argument("--sensor-size", type=int, default=256)
+    parser.add_argument("--sensor-size", type=int, default=128)
     parser.add_argument("--sim-backend", type=str, default="physx_cuda")
     parser.add_argument("--device", type=str, default="cuda")
     parser.add_argument("--video-fps", type=int, default=30)
+    parser.add_argument("--official-reward", action="store_true")
+    parser.add_argument(
+        "--fixed-goal",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     parser.add_argument("--save-trajectory", action="store_true")
     return parser.parse_args()
 
@@ -55,6 +61,7 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     state_dict = torch.load(checkpoint, map_location=device, weights_only=True)
     summaries = []
+    phase_configs = [PHASE_CONFIGS[-1]] if args.fixed_goal else PHASE_CONFIGS
 
     for episode in range(args.num_episodes):
         seed = args.seed + episode
@@ -63,7 +70,7 @@ def main() -> None:
             num_envs=1,
             robot_uids=args.robot_uid,
             obs_mode="pointcloud",
-            reward_mode="none",
+            reward_mode="normalized_dense" if args.official_reward else "none",
             control_mode="pd_joint_delta_pos",
             sim_backend=args.sim_backend,
             sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
@@ -75,10 +82,11 @@ def main() -> None:
         reward_env = GoalConditionedRelationRewardWrapper(
             env,
             goal_bank_dir=args.goal_bank_dir,
-            phase_configs=PHASE_CONFIGS,
-            relation_reward_scale=1.0,
+            phase_configs=phase_configs,
+            relation_reward_scale=0.0 if args.official_reward else 1.0,
             threshold=0.8,
             consecutive_steps=3,
+            compute_relation_reward=not (args.official_reward and args.fixed_goal),
         )
 
         episode_name = f"episode_{episode:03d}_seed_{seed}"
@@ -107,7 +115,11 @@ def main() -> None:
         total_reward = 0.0
         success = False
         steps = 0
-        final_phase = "grasp"
+        final_phase = phase_configs[0]["name"]
+        goal_relation = None
+        if args.fixed_goal:
+            with torch.no_grad():
+                goal_relation = agent.encode_relation(goal)
 
         for step in range(args.max_steps):
             observation_device = move_to_device(observation, device)
@@ -117,6 +129,7 @@ def main() -> None:
                     observation_device,
                     goal_device,
                     deterministic=True,
+                    goal_relation=goal_relation,
                 )
 
             action = action.cpu()

@@ -163,7 +163,7 @@ def main():
 
         goal_path = (
             Path(__file__).resolve().parents[1]
-            / "data/pickcube_goal_bank_512_wristcam/traj_0_frame_020.pt"
+            / "data/pickcube_goal_bank_512_wristcam_triton/traj_0_frame_020.pt"
         )
         real_goal = torch.load(goal_path, map_location="cpu", weights_only=False)
         real_identical = reward_fn(real_goal, real_goal)

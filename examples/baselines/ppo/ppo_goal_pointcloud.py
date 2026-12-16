@@ -192,9 +192,11 @@ class Agent(nn.Module):
         self,
         observation: dict[str, torch.Tensor],
         goal: dict[str, torch.Tensor],
+        goal_relation: torch.Tensor | None = None,
     ):
         current_relation = self.encode_relation(observation)
-        goal_relation = self.encode_relation(goal)
+        if goal_relation is None:
+            goal_relation = self.encode_relation(goal)
         return self.fusion(
             torch.cat(
                 [
@@ -211,16 +213,20 @@ class Agent(nn.Module):
         self,
         observation: dict[str, torch.Tensor],
         goal: dict[str, torch.Tensor],
+        goal_relation: torch.Tensor | None = None,
     ):
-        return self.critic(self.get_features(observation, goal))
+        return self.critic(self.get_features(observation, goal, goal_relation))
 
     def get_action(
         self,
         observation: dict[str, torch.Tensor],
         goal: dict[str, torch.Tensor],
         deterministic: bool = False,
+        goal_relation: torch.Tensor | None = None,
     ):
-        action_mean = self.actor_mean(self.get_features(observation, goal))
+        action_mean = self.actor_mean(
+            self.get_features(observation, goal, goal_relation)
+        )
         if deterministic:
             return action_mean
         action_std = self.actor_logstd.exp().expand_as(action_mean)
@@ -231,8 +237,9 @@ class Agent(nn.Module):
         observation: dict[str, torch.Tensor],
         goal: dict[str, torch.Tensor],
         action: torch.Tensor | None = None,
+        goal_relation: torch.Tensor | None = None,
     ):
-        features = self.get_features(observation, goal)
+        features = self.get_features(observation, goal, goal_relation)
         action_mean = self.actor_mean(features)
         action_std = self.actor_logstd.exp().expand_as(action_mean)
         distribution = Normal(action_mean, action_std)
@@ -289,8 +296,9 @@ class Args:
     cuda: bool = False
     env_id: str = "PickCube-v1"
     robot_uid: str = "panda_wristcam"
-    goal_bank_dir: str = "data/pickcube_goal_bank_512_wristcam"
-    sensor_size: int = 256
+    goal_bank_dir: str = "data/pickcube_goal_bank_128_wristcam_triton"
+    fixed_goal: bool = True
+    sensor_size: int = 128
     sim_backend: str = "physx_cpu"
     total_timesteps: int = 10000
     learning_rate: float = 3e-4
@@ -308,6 +316,7 @@ class Args:
     target_kl: float = 0.1
     reward_scale: float = 1.0
     relation_reward_scale: float = 1.0
+    official_reward: bool = False
     value_stagnation_weight: float = 0.2
     value_stagnation_window: int = 5
     value_stagnation_epsilon: float = 1e-3
@@ -327,12 +336,14 @@ class Args:
 
 
 def make_env(args: Args):
+    relation_reward_scale = 0.0 if args.official_reward else args.relation_reward_scale
+    phase_configs = [PHASE_CONFIGS[-1]] if args.fixed_goal else PHASE_CONFIGS
     env = gym.make(
         args.env_id,
         num_envs=args.num_envs,
         robot_uids=args.robot_uid,
         obs_mode="pointcloud",
-        reward_mode="none",
+        reward_mode="normalized_dense" if args.official_reward else "none",
         control_mode="pd_joint_delta_pos",
         sim_backend=args.sim_backend,
         sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
@@ -343,10 +354,11 @@ def make_env(args: Args):
     reward_env = GoalConditionedRelationRewardWrapper(
         env,
         goal_bank_dir=args.goal_bank_dir,
-        phase_configs=PHASE_CONFIGS,
-        relation_reward_scale=args.relation_reward_scale,
+        phase_configs=phase_configs,
+        relation_reward_scale=0.0 if args.official_reward else args.relation_reward_scale,
         threshold=0.8,
         consecutive_steps=3,
+        compute_relation_reward=not (args.official_reward and args.fixed_goal),
     )
     vector_env = ManiSkillVectorEnv(
         reward_env,
@@ -373,12 +385,13 @@ def run_evaluation(
     global_step: int,
     run_dir: Path,
 ) -> None:
+    phase_configs = [PHASE_CONFIGS[-1]] if args.fixed_goal else PHASE_CONFIGS
     env = gym.make(
         args.env_id,
         num_envs=1,
         robot_uids=args.robot_uid,
         obs_mode="pointcloud",
-        reward_mode="none",
+        reward_mode="normalized_dense" if args.official_reward else "none",
         control_mode="pd_joint_delta_pos",
         sim_backend=args.sim_backend,
         sensor_configs={"width": args.sensor_size, "height": args.sensor_size},
@@ -390,10 +403,11 @@ def run_evaluation(
     reward_env = GoalConditionedRelationRewardWrapper(
         env,
         goal_bank_dir=args.goal_bank_dir,
-        phase_configs=PHASE_CONFIGS,
-        relation_reward_scale=args.relation_reward_scale,
+        phase_configs=phase_configs,
+        relation_reward_scale=0.0 if args.official_reward else args.relation_reward_scale,
         threshold=0.8,
         consecutive_steps=3,
+        compute_relation_reward=not (args.official_reward and args.fixed_goal),
     )
     video_dir = run_dir / "eval_videos"
     record_env = RecordEpisode(
@@ -414,9 +428,13 @@ def run_evaluation(
     goal = reward_env.get_current_goal()
     total_reward = 0.0
     success = False
-    final_phase = PHASE_CONFIGS[0]["name"]
+    final_phase = phase_configs[0]["name"]
     steps = 0
     agent.eval()
+    goal_relation = None
+    if args.fixed_goal:
+        with torch.no_grad():
+            goal_relation = agent.encode_relation(goal)
 
     for step in range(args.eval_max_steps):
         observation_device = move_to_device(observation, device)
@@ -426,6 +444,7 @@ def run_evaluation(
                 observation_device,
                 goal_device,
                 deterministic=True,
+                goal_relation=goal_relation,
             )
         action = action.cpu()
         if isinstance(record_env.action_space, gym.spaces.Box):
@@ -483,6 +502,7 @@ def main(args: Args):
     run_dir.mkdir(parents=True, exist_ok=True)
 
     envs, reward_env = make_env(args)
+    active_phase_configs = reward_env.phase_gate.phase_configs
     next_observation, _ = envs.reset(seed=args.seed)
     next_observation = move_to_device(next_observation, device)
     next_goal = move_to_device(reward_env.get_current_goal(), device)
@@ -494,26 +514,29 @@ def main(args: Args):
         agent.load_state_dict(torch.load(args.checkpoint, map_location=device))
     optimizer = optim.Adam(agent.parameters(), lr=args.learning_rate, eps=1e-5)
 
-    target_agent = copy.deepcopy(agent).to(device)
-    target_agent.eval()
-    for parameter in target_agent.parameters():
-        parameter.requires_grad_(False)
+    target_agent = None
+    stagnation_tracker = None
+    if args.value_stagnation_weight != 0.0:
+        target_agent = copy.deepcopy(agent).to(device)
+        target_agent.eval()
+        for parameter in target_agent.parameters():
+            parameter.requires_grad_(False)
 
-    stagnation_tracker = ValueStagnationTracker(
-        num_envs=args.num_envs,
-        window_size=args.value_stagnation_window,
-        epsilon=args.value_stagnation_epsilon,
-        penalty_weight=args.value_stagnation_weight,
-        device=device,
-    )
-    with torch.no_grad():
-        initial_target_value = target_agent.get_value(
-            next_observation, next_goal
-        ).flatten()
-    stagnation_tracker.update(
-        initial_target_value,
-        torch.zeros(args.num_envs, device=device, dtype=torch.long),
-    )
+        stagnation_tracker = ValueStagnationTracker(
+            num_envs=args.num_envs,
+            window_size=args.value_stagnation_window,
+            epsilon=args.value_stagnation_epsilon,
+            penalty_weight=args.value_stagnation_weight,
+            device=device,
+        )
+        with torch.no_grad():
+            initial_target_value = target_agent.get_value(
+                next_observation, next_goal
+            ).flatten()
+        stagnation_tracker.update(
+            initial_target_value,
+            torch.zeros(args.num_envs, device=device, dtype=torch.long),
+        )
 
     observations = DictStorage(
         (args.num_steps, args.num_envs),
@@ -539,6 +562,13 @@ def main(args: Args):
 
     for iteration in range(1, args.num_iterations + 1):
         agent.eval()
+        goal_relation = None
+        target_goal_relation = None
+        if args.fixed_goal:
+            with torch.no_grad():
+                goal_relation = agent.encode_relation(next_goal)
+                if target_agent is not None:
+                    target_goal_relation = target_agent.encode_relation(next_goal)
         for step in range(args.num_steps):
             global_step += args.num_envs
             observations[step] = next_observation
@@ -547,7 +577,9 @@ def main(args: Args):
 
             with torch.no_grad():
                 action, logprob, _, value = agent.get_action_and_value(
-                    next_observation, next_goal
+                    next_observation,
+                    next_goal,
+                    goal_relation=goal_relation,
                 )
                 values[step] = value.flatten()
             actions[step] = action
@@ -562,29 +594,40 @@ def main(args: Args):
                 device=device, dtype=torch.float32
             )
 
-            with torch.no_grad():
-                next_target_value = target_agent.get_value(
-                    next_observation, next_goal
-                ).flatten()
-
-            if "phase_index" in infos and "next_phase_index" in infos:
-                phase_index = infos["phase_index"].to(device)
-                next_phase_index = infos["next_phase_index"].to(device)
-                phase_changed = phase_index != next_phase_index
-            else:
-                next_phase_index = torch.zeros(
-                    args.num_envs, device=device, dtype=torch.long
+            if stagnation_tracker is None:
+                stagnation_penalty = torch.zeros(
+                    args.num_envs, device=device, dtype=torch.float32
                 )
-                phase_changed = torch.zeros(
+                value_improvement = torch.zeros_like(stagnation_penalty)
+                stagnation_ready = torch.zeros(
                     args.num_envs, device=device, dtype=torch.bool
                 )
+            else:
+                with torch.no_grad():
+                    next_target_value = target_agent.get_value(
+                        next_observation,
+                        next_goal,
+                        goal_relation=target_goal_relation,
+                    ).flatten()
 
-            stagnation_tracker.reset(next_done.bool() | phase_changed)
-            stagnation_penalty, value_improvement, stagnation_ready = (
-                stagnation_tracker.update(next_target_value, next_phase_index)
-            )
-            if global_step < args.value_stagnation_warmup_steps:
-                stagnation_penalty = torch.zeros_like(stagnation_penalty)
+                if "phase_index" in infos and "next_phase_index" in infos:
+                    phase_index = infos["phase_index"].to(device)
+                    next_phase_index = infos["next_phase_index"].to(device)
+                    phase_changed = phase_index != next_phase_index
+                else:
+                    next_phase_index = torch.zeros(
+                        args.num_envs, device=device, dtype=torch.long
+                    )
+                    phase_changed = torch.zeros(
+                        args.num_envs, device=device, dtype=torch.bool
+                    )
+
+                stagnation_tracker.reset(next_done.bool() | phase_changed)
+                stagnation_penalty, value_improvement, stagnation_ready = (
+                    stagnation_tracker.update(next_target_value, next_phase_index)
+                )
+                if global_step < args.value_stagnation_warmup_steps:
+                    stagnation_penalty = torch.zeros_like(stagnation_penalty)
 
             rewards[step] = (
                 reward.reshape(-1).to(device) + stagnation_penalty
@@ -602,7 +645,7 @@ def main(args: Args):
             if "relation_reward" in infos:
                 metrics["relation_reward"] += infos["relation_reward"].mean().item()
             if "phase_index" in infos:
-                for phase_index, phase_config in enumerate(PHASE_CONFIGS):
+                for phase_index, phase_config in enumerate(active_phase_configs):
                     metrics[f"phase_{phase_index}_{phase_config['name']}"] += (
                         (infos["phase_index"] == phase_index).float().mean().item()
                     )
@@ -613,7 +656,11 @@ def main(args: Args):
                 )
 
         with torch.no_grad():
-            next_value = agent.get_value(next_observation, next_goal).flatten()
+            next_value = agent.get_value(
+                next_observation,
+                next_goal,
+                goal_relation=goal_relation,
+            ).flatten()
             advantages = torch.zeros_like(rewards)
             last_gae = 0.0
             for step in reversed(range(args.num_steps)):
@@ -658,11 +705,21 @@ def main(args: Args):
             for start in range(0, args.batch_size, args.minibatch_size):
                 end = start + args.minibatch_size
                 minibatch_indices = batch_indices[start:end]
+                minibatch_goal_relation = None
+                if args.fixed_goal:
+                    single_goal = {
+                        key: value.unsqueeze(0)
+                        for key, value in batch_goals[0].items()
+                    }
+                    minibatch_goal_relation = agent.encode_relation(
+                        single_goal
+                    ).expand(len(minibatch_indices), -1)
 
                 _, new_logprob, entropy, new_value = agent.get_action_and_value(
                     batch_observations[minibatch_indices],
                     batch_goals[minibatch_indices],
                     batch_actions[minibatch_indices],
+                    goal_relation=minibatch_goal_relation,
                 )
                 log_ratio = new_logprob - batch_logprobs[minibatch_indices]
                 ratio = log_ratio.exp()
@@ -712,13 +769,14 @@ def main(args: Args):
             if args.target_kl is not None and final_kl > args.target_kl:
                 break
 
-        with torch.no_grad():
-            for target_parameter, parameter in zip(
-                target_agent.parameters(), agent.parameters()
-            ):
-                target_parameter.mul_(args.target_update_tau).add_(
-                    parameter, alpha=1.0 - args.target_update_tau
-                )
+        if target_agent is not None:
+            with torch.no_grad():
+                for target_parameter, parameter in zip(
+                    target_agent.parameters(), agent.parameters()
+                ):
+                    target_parameter.mul_(args.target_update_tau).add_(
+                        parameter, alpha=1.0 - args.target_update_tau
+                    )
 
         if args.checkpoint_interval > 0 and iteration % args.checkpoint_interval == 0:
             checkpoint_dir = run_dir / "checkpoints"
@@ -746,7 +804,7 @@ def main(args: Args):
                     metrics["phase_{}_{}".format(phase_index, phase_config["name"])]
                     / denominator,
                 )
-                for phase_index, phase_config in enumerate(PHASE_CONFIGS)
+                for phase_index, phase_config in enumerate(active_phase_configs)
             )
             print(
                 f"iteration={iteration} step={global_step} "

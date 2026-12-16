@@ -170,6 +170,9 @@ class PointCloudRelationReward(nn.Module):
     ):
         current_field, current_mask = current_components[name]
         goal_field, goal_mask = goal_components[name]
+        if goal_field.shape[0] == 1 and current_field.shape[0] > 1:
+            goal_field = goal_field.expand(current_field.shape[0], -1)
+            goal_mask = goal_mask.expand(current_mask.shape[0], -1)
         return _rbf_mmd(
             current_field,
             goal_field,
@@ -179,13 +182,19 @@ class PointCloudRelationReward(nn.Module):
             eps=self.eps,
         )
 
+    def encode(self, observation: Mapping[str, torch.Tensor]):
+        return self._relation_components(observation)
+
     def forward(
         self,
         current: Mapping[str, torch.Tensor],
         goal: Mapping[str, torch.Tensor],
+        goal_components=None,
     ):
         current_components = self._relation_components(current)
-        goal_components = self._relation_components(goal)
+        goal_components = (
+            self.encode(goal) if goal_components is None else goal_components
+        )
 
         g2o_mmd = self._mmd(current_components, goal_components, "g2o")
         o2g_mmd = self._mmd(current_components, goal_components, "o2g")
